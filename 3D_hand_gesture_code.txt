@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>3D Hand Gesture Particles</title>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; color: white; font-family: sans-serif; }
+        #canvas-container { position: absolute; inset: 0; }
+        #loading {
+            position: absolute; inset: 0; background: black;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 10; transition: opacity 0.5s;
+        }
+        #video-preview {
+            position: absolute; bottom: 20px; left: 20px;
+            width: 200px; height: 150px; border: 2px solid #555;
+            border-radius: 8px; transform: scaleX(-1); z-index: 5;
+        }
+        .status-dot { width: 10px; height: 10px; background: red; border-radius: 50%; display: inline-block; margin-right: 5px; }
+        #status { position: absolute; top: 20px; left: 20px; background: rgba(0,0,0,0.5); padding: 10px; border-radius: 5px; }
+    </style>
+</head>
+<body>
+
+    <div id="loading">
+        <h1>Particle System Initializing...</h1>
+        <p>Please allow camera access when prompted.</p>
+    </div>
+
+    <div id="status">
+        <span id="dot" class="status-dot"></span> AI Status: <span id="ai-msg">Loading Models...</span>
+    </div>
+
+    <video id="input_video" style="display:none"></video>
+    <canvas id="video-preview"></canvas>
+    <div id="canvas-container"></div>
+
+    <!-- Import MediaPipe and Three.js -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.19/+esm"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import GUI from 'lil-gui';
+
+        // --- Config ---
+        const CONFIG = {
+            template: 'Saturn',
+            color: '#00f2ff',
+            size: 0.06,
+            expansion: 1.0,
+            rotationSpeed: 0.005
+        };
+
+        const PARTICLE_COUNT = 15000;
+        let scene, camera, renderer, points, geometry;
+        let targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+        let currentPositions = new Float32Array(PARTICLE_COUNT * 3);
+
+        // --- Shape Math ---
+        function generateShape(type) {
+            const positions = new Float32Array(PARTICLE_COUNT * 3);
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                let x, y, z;
+
+                if (type === 'Heart') {
+                    const t = Math.random() * Math.PI * 2;
+                    x = 16 * Math.pow(Math.sin(t), 3);
+                    y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                    z = (Math.random() - 0.5) * 5;
+                } else if (type === 'Saturn') {
+                    if (i < PARTICLE_COUNT * 0.6) {
+                        const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT * 0.6));
+                        const theta = Math.sqrt(PARTICLE_COUNT * 0.6 * Math.PI) * phi;
+                        x = 10 * Math.cos(theta) * Math.sin(phi);
+                        y = 10 * Math.sin(theta) * Math.sin(phi);
+                        z = 10 * Math.cos(phi);
+                    } else {
+                        const r = 15 + Math.random() * 5;
+                        const a = Math.random() * Math.PI * 2;
+                        x = r * Math.cos(a); y = (Math.random() - 0.5) * 2; z = r * Math.sin(a);
+                    }
+                } else if (type === 'Fireworks') {
+                    const r = Math.random() * 20;
+                    const theta = Math.random() * 2 * Math.PI;
+                    const phi = Math.acos(2 * Math.random() - 1);
+                    x = r * Math.sin(phi) * Math.cos(theta);
+                    y = r * Math.sin(phi) * Math.sin(theta);
+                    z = r * Math.cos(phi);
+                } else if (type === 'Buddha') { // Triangle/Zen shape
+                    y = Math.random() * 20 - 10;
+                    const s = (10 - y) * 0.7;
+                    x = (Math.random() - 0.5) * s * 2;
+                    z = (Math.random() - 0.5) * s * 2;
+                } else { // Flower
+                    const angle = 0.1 * i;
+                    const r = 0.5 * Math.sqrt(i);
+                    x = r * Math.cos(angle);
+                    y = r * Math.sin(angle);
+                    z = Math.sin(r * 0.5) * 3;
+                }
+                positions[i3] = x;
+                positions[i3+1] = y;
+                positions[i3+2] = z;
+            }
+            return positions;
+        }
+
+        // --- Initializing Three.js ---
+        function initScene() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+            camera.position.z = 40;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            geometry = new THREE.BufferGeometry();
+            const startPos = new Float32Array(PARTICLE_COUNT * 3);
+            geometry.setAttribute('position', new THREE.BufferAttribute(startPos, 3));
+
+            const material = new THREE.PointsMaterial({
+                color: CONFIG.color,
+                size: CONFIG.size,
+                blending: THREE.AdditiveBlending,
+                transparent: true,
+                depthWrite: false
+            });
+
+            points = new THREE.Points(geometry, material);
+            scene.add(points);
+
+            targetPositions = generateShape(CONFIG.template);
+
+            // UI
+            const gui = new GUI();
+            gui.add(CONFIG, 'template', ['Heart', 'Flower', 'Saturn', 'Buddha', 'Fireworks']).onChange(v => {
+                targetPositions = generateShape(v);
+            });
+            gui.addColor(CONFIG, 'color').onChange(v => material.color.set(v));
+            gui.add(CONFIG, 'size', 0.01, 0.2).onChange(v => material.size = v);
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+
+        // --- AI Hand Tracking ---
+        function initAI() {
+            const videoElement = document.getElementById('input_video');
+            const previewCanvas = document.getElementById('video-preview');
+            const previewCtx = previewCanvas.getContext('2d');
+            const aiMsg = document.getElementById('ai-msg');
+            const dot = document.getElementById('dot');
+
+            const hands = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            hands.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            hands.onResults((results) => {
+                document.getElementById('loading').style.opacity = 0;
+                setTimeout(() => document.getElementById('loading').style.display = 'none', 500);
+
+                previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+                previewCtx.drawImage(results.image, 0, 0, previewCanvas.width, previewCanvas.height);
+
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                    dot.style.background = '#00ff00';
+                    aiMsg.innerText = "Tracking Active";
+                    
+                    // Logic: Get distance between thumb(4) and index(8)
+                    const hand = results.multiHandLandmarks[0];
+                    const dx = hand[8].x - hand[4].x;
+                    const dy = hand[8].y - hand[4].y;
+                    const dist = Math.sqrt(dx*dx + dy*dy);
+                    
+                    // Map distance to expansion
+                    CONFIG.expansion = THREE.MathUtils.mapLinear(dist, 0.05, 0.3, 0.5, 3.0);
+                    
+                    // Rotation based on hand position
+                    points.rotation.y = (hand[0].x - 0.5) * 2;
+                    points.rotation.x = (hand[0].y - 0.5) * 2;
+                } else {
+                    dot.style.background = 'orange';
+                    aiMsg.innerText = "No Hand Detected";
+                    CONFIG.expansion = THREE.MathUtils.lerp(CONFIG.expansion, 1.0, 0.1);
+                }
+            });
+
+            const camera = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 640, height: 480
+            });
+            camera.start();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const positions = geometry.attributes.position.array;
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                // Move current position toward (target * expansion)
+                positions[i3] += (targetPositions[i3] * CONFIG.expansion - positions[i3]) * 0.1;
+                positions[i3+1] += (targetPositions[i3+1] * CONFIG.expansion - positions[i3+1]) * 0.1;
+                positions[i3+2] += (targetPositions[i3+2] * CONFIG.expansion - positions[i3+2]) * 0.1;
+            }
+            
+            geometry.attributes.position.needsUpdate = true;
+            points.rotation.y += CONFIG.rotationSpeed;
+            
+            renderer.render(scene, camera);
+        }
+
+        initScene();
+        initAI();
+        animate();
+    </script>
+</body>
+</html>
